@@ -1,0 +1,127 @@
+import gradio as gr
+import os
+from dotenv import load_dotenv
+from openai import OpenAI
+import json
+
+load_dotenv()
+
+# xAI Grok API (compatible with OpenAI client)
+client = OpenAI(
+    api_key=os.getenv("XAI_API_KEY"),
+    base_url="https://api.x.ai/v1"
+)
+
+MODEL = "grok-3"  # or "grok-build-0.1" for coding-focused, check available models
+
+def ai_coding_assistant(message, history, code_context, instruction):
+    """Main AI function: handles chat with full codebase/context awareness."""
+    context = f"Current code file:\n```python\n{code_context}\n```\n\n"
+    if instruction:
+        context += f"User instruction: {instruction}\n\n"
+    
+    messages = [{"role": "system", "content": "You are an expert Python coding assistant like Cursor AI. Provide helpful, accurate code suggestions, explanations, refactors, or bug fixes. Use markdown and code blocks."}]
+    
+    # Add chat history
+    for human, ai in history:
+        messages.append({"role": "user", "content": human})
+        messages.append({"role": "assistant", "content": ai})
+    
+    # Current query with context
+    full_query = context + message
+    messages.append({"role": "user", "content": full_query})
+    
+    try:
+        response = client.chat.completions.create(
+            model=MODEL,
+            messages=messages,
+            temperature=0.7,
+            max_tokens=2048,
+            stream=False
+        )
+        return response.choices[0].message.content
+    except Exception as e:
+        return f"Error: {str(e)}\n\nMake sure your XAI_API_KEY is set correctly."
+
+def apply_code_edit(current_code, ai_response):
+    """Simple helper: extract code blocks from AI response and offer to apply."""
+    # Naive extraction of last Python code block
+    if "```python" in ai_response:
+        code = ai_response.split("```python")[-1].split("```")[0].strip()
+        return code
+    return current_code
+
+# Gradio UI
+with gr.Blocks(title="Grok Cursor Clone - AI Coding Assistant", theme=gr.themes.Soft()) as demo:
+    gr.Markdown("# 🧠 Grok Cursor Clone\nAI-Powered Python Coding Assistant (built with xAI Grok)")
+    
+    with gr.Tab("Editor + Chat"):
+        with gr.Row():
+            with gr.Column(scale=2):
+                code_editor = gr.Code(
+                    label="Code Editor (Python)",
+                    language="python",
+                    value="# Welcome! Write or paste your code here.\n\ndef hello():\n    print('Hello from Grok Cursor!')\n\nhello()",
+                    lines=30
+                )
+                apply_btn = gr.Button("Apply AI Edit to Editor", variant="primary")
+            
+            with gr.Column(scale=1):
+                gr.Markdown("### AI Chat")
+                chatbot = gr.Chatbot(height=400, label="Chat with Grok (context-aware)")
+                msg = gr.Textbox(placeholder="Ask anything: explain this code, refactor, add feature, debug...", label="Message")
+                
+                with gr.Row():
+                    clear_btn = gr.Button("Clear Chat")
+                    send_btn = gr.Button("Send", variant="primary")
+                
+                instruction = gr.Textbox(
+                    label="Specific Instruction (optional, e.g. 'Refactor for performance')",
+                    placeholder="Extra context for this request"
+                )
+    
+    with gr.Tab("Settings"):
+        model_dropdown = gr.Dropdown(["grok-3", "grok-build-0.1"], value=MODEL, label="Model")
+        gr.Markdown("**Tip**: Use `grok-build-0.1` for stronger coding/agentic tasks if available.")
+
+    # Chat functionality
+    def respond(message, history, code, instr):
+        if not message:
+            return history, code
+        bot_response = ai_coding_assistant(message, history, code, instr)
+        history.append((message, bot_response))
+        return history, code  # code unchanged here; use Apply button
+
+    send_btn.click(
+        respond,
+        inputs=[msg, chatbot, code_editor, instruction],
+        outputs=[chatbot, code_editor]
+    )
+    
+    msg.submit(
+        respond,
+        inputs=[msg, chatbot, code_editor, instruction],
+        outputs=[chatbot, code_editor]
+    )
+    
+    # Apply edit
+    def apply_edit(ai_history, current_code):
+        if not ai_history:
+            return current_code
+        last_response = ai_history[-1][1]
+        new_code = apply_code_edit(current_code, last_response)
+        return new_code
+    
+    apply_btn.click(
+        apply_edit,
+        inputs=[chatbot, code_editor],
+        outputs=[code_editor]
+    )
+    
+    clear_btn.click(lambda: [], outputs=[chatbot])
+
+demo.launch(
+    server_name="0.0.0.0",  # accessible on network if needed
+    server_port=7860,
+    share=True  # set False for local-only
+)
